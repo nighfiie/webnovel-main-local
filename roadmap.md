@@ -1,0 +1,25 @@
+# Roadmap
+- [ ] Add range/all/selected bulk translation with skip/overwrite choices, resumable failures and floating progress.
+- [ ] Keep translated titles separate from chapter bodies and add saved phrase/line exclusions to bulk and single translation.
+- [ ] Test translation rules and verify the signed-in chapter workflow.
+- [x] Apply saved themes site-wide, including readers, library, authentication, admin pages and floating panels; 74 tests pass, light/dark reader and admin screens verified with a temporary test admin, refresh persistence and mobile layouts checked, temporary permissions removed.
+- [x] Remove chapter-list caps; add 100-chapter ranges, search/jump and order on novels, paired dropdowns on readers, and complete admin batch loading (59 tests pass; real reader flow verified using a temporary test account; admin UI verification unavailable without an admin session).
+- [x] Accept old-site CSV exports without novel slugs; verify both supplied files, chapter matching, duplicate-safe retries, and the signed-in dialog without importing sample records.
+- [x] Detect fetched/crawled chapter languages and preserve separate original/translated content.
+- [x] Add tags to the novel editor.
+- [x] Restore original Browse filters, including advanced filters.
+- [x] Replace default ratings with reader averages and Unrated states.
+- [x] Phase 3: Auto-crawler with pacing + multi-provider AI translation (glossary, genre styles, retry)
+- [x] Phase 1: Live catalog on Home/Browse, reader typography modal (fonts, line height, saved settings), progress saving
+- [x] Phase 2: Profiles, bookmarks/library, ratings & reviews, chapter comments
+- [x] Connect Home, Browse, Rankings, Updates, and Categories to the live catalog; verify search, filters, and chapter links.
+- [x] Add domain selector profiles shared by chapter imports and editor fetching; browser persistence and LNMTL extraction verified.
+- [x] Stitch chapter continuation pages without following next-chapter links; verified a two-page chapter followed by a separate next chapter through an admin crawl.
+- [x] Add floating import/translation progress and newest-first chapter length logs; real CSV imports, AI translation save/readback, rate-limit logging, and mobile layout verified with a temporary test admin.
+
+- [x] Redirect reader sign-ins/registrations to Home, preserve safe reader return links, and reject non-admin admin redirects.
+- [x] Remove Lovable sign-in; retain Google and email.
+- [x] Add protected profile settings (display name/avatar URL, password changes, reading summary) and account navigation; signed-in name save/readback, redirect behavior, sign-out, and mobile verified; 92 tests pass.
+- [x] Show last-read chapter and resume action on novel pages; saved chapter and resume link verified with a signed-in reader.
+- [x] Add private custom bookmark categories, management and filtering on novels and library; creation, moves, rename, deletion preserving bookmarks, refresh persistence and mobile verified; 103 tests pass.
+- [x] Site settings: admin-editable website name, tagline, logo (upload or link) and Ko-fi/Patreon footer links, applied site-wide.

@@ -1,0 +1,206 @@
+/*
+ * Tailwind v4 entry: config lives here, with no tailwind.config.js or PostCSS plugin.
+ * - Keep every @import in this top block, above @theme and the rest of the file. Install an
+ *   npm package before @importing its CSS. Never @import a remote URL (web fonts, CDN CSS): the
+ *   build resolves @import from the filesystem. Load those with a <link> in the head() of
+ *   src/routes/__root.tsx and name the family in a --font-* token in @theme inline below.
+ */
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+@import "./styles/catalog-theme.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Design system definition.
+ *
+ * The design lives in this file: oklch color tokens on the shadcn variables
+ * (--background, --foreground, --primary, --secondary, --muted, --accent, ...) plus
+ * new tokens as needed, font tokens, and custom styles and animations.
+ *
+ * The @theme inline block maps CSS custom properties to Tailwind utility
+ * classes (e.g. --color-primary -> bg-primary, text-primary).
+ *
+ * The :root and .dark blocks define the actual color values using oklch.
+ * All colors MUST use oklch format.
+ *
+ * To add a new semantic color:
+ * 1. Add the variable to :root (light value) and .dark (dark value)
+ * 2. Register it in @theme inline as --color-<name>: var(--<name>)
+ */
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-ring-offset-background: hsl(var(--background));
+  --color-chart-1: hsl(var(--chart-1));
+  --color-chart-2: hsl(var(--chart-2));
+  --color-chart-3: hsl(var(--chart-3));
+  --color-chart-4: hsl(var(--chart-4));
+  --color-chart-5: hsl(var(--chart-5));
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+  }
+}
+
+/* site-import tokens: begin (generated; re-import replaces this block) */
+/* Imported clone roles use prefixed Tailwind utilities
+   (bg-site-import-primary, text-site-import-foreground, …); edit the
+   --site-import-* variables to restyle the clone. Unprefixed roles theme new UI. */
+:root {
+  --site-import-background: oklch(0.17287 0.01794 263.93);
+  --site-import-foreground: oklch(0.90326 0.00585 264.53);
+  --site-import-primary: oklch(0.61122 0.11587 262.98);
+  --site-import-primary-foreground: oklch(0.985 0 0);
+  --site-import-accent: oklch(0.61122 0.11587 262.98 / 0.1);
+  --site-import-border: oklch(0.26859 0.02181 265.78);
+  --site-import-muted-foreground: oklch(0.62636 0.02543 266.79);
+  --site-import-card: oklch(1 0 0 / 0.45);
+}
+/* Design tokens captured from the imported site, registered as Tailwind
+   utilities (bg-<name>, text-<name>, font-<name>). var() values live in
+   the imported stylesheet's :root. */
+@theme inline {
+  --font-sans: Lexend, "Lexend Fallback", system-ui, sans-serif;
+  --color-site-import-background: var(--site-import-background);
+  --color-site-import-foreground: var(--site-import-foreground);
+  --color-site-import-primary: var(--site-import-primary);
+  --color-site-import-primary-foreground: var(--site-import-primary-foreground);
+  --color-site-import-accent: var(--site-import-accent);
+  --color-site-import-border: var(--site-import-border);
+  --color-site-import-muted-foreground: var(--site-import-muted-foreground);
+  --color-site-import-card: var(--site-import-card);
+  --font-body-font: var(--body-font);
+  --font-display-font: var(--display-font);
+  --font-ui-font: var(--ui-font);
+}
+@theme reference {
+  --font-lexend: 'Lexend', 'Lexend Fallback';
+  --font-lora: 'Lora', 'Lora Fallback';
+  --font-merriweather: 'Merriweather', 'Merriweather Fallback';
+  --font-spectral: 'Spectral', 'Spectral Fallback';
+  --font-tenor-sans: 'Tenor Sans', 'Tenor Sans Fallback';
+  --radius-md: calc(.5rem - 2px);
+  --radius-sm: calc(.5rem - 4px);
+}
+/* site-import tokens: end */
+
+/* The migrated theme palettes use HSL channel tokens; new catalog UI adapts
+   those same roles without changing the original theme definitions. */
+@theme inline {
+  --color-catalog-background: hsl(var(--background));
+  --color-catalog-foreground: hsl(var(--foreground));
+  --color-catalog-primary: hsl(var(--primary));
+  --color-catalog-muted: hsl(var(--muted-foreground));
+  --color-catalog-border: hsl(var(--border));
+  --color-catalog-surface: hsl(var(--card));
+  --color-catalog-gold: hsl(var(--gold));
+  --color-catalog-destructive: hsl(var(--destructive));
+}
+.catalog-shell {
+  --color-catalog-background: hsl(var(--background));
+  --color-catalog-foreground: hsl(var(--foreground));
+  --color-catalog-primary: hsl(var(--primary));
+  --color-catalog-muted: hsl(var(--muted-foreground));
+  --color-catalog-border: hsl(var(--border));
+  --color-catalog-surface: hsl(var(--card));
+  --color-catalog-gold: hsl(var(--gold));
+  --color-catalog-destructive: hsl(var(--destructive));
+  --ui-background: hsl(var(--background));
+  --ui-foreground: hsl(var(--foreground));
+  --ui-primary: hsl(var(--primary));
+  --ui-primary-foreground: hsl(var(--primary-foreground));
+  --ui-secondary: hsl(var(--secondary));
+  --ui-secondary-foreground: hsl(var(--secondary-foreground));
+  --ui-muted: hsl(var(--muted));
+  --ui-muted-foreground: hsl(var(--muted-foreground));
+  --ui-accent: hsl(var(--accent));
+  --ui-accent-foreground: hsl(var(--accent-foreground));
+  --ui-input: hsl(var(--input));
+  --ui-ring: hsl(var(--ring));
+  --display-font: var(--font-tenor-sans), sans-serif;
+  --body-font: var(--font-spectral), serif;
+  font-family: var(--font-lexend), sans-serif;
+  letter-spacing: 0;
+}
+.catalog-shell img { max-width: 100%; }
+.catalog-shell h1, .catalog-shell h2 { letter-spacing: 0; }
+.catalog-shell .bg-catalog-surface { background-color: hsl(var(--card)); }
+.catalog-shell a { color: inherit; }
+.catalog-shell .text-catalog-muted { color: hsl(var(--muted-foreground)); }
+.catalog-shell .text-catalog-primary { color: hsl(var(--primary)); }
+.catalog-shell .bg-primary { background-color: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
+
+/* Admin panels share the active palette, including portal-mounted tools. */
+@theme inline {
+  --color-admin-background: hsl(var(--background));
+  --color-admin-surface: hsl(var(--card));
+  --color-admin-foreground: hsl(var(--foreground));
+  --color-admin-muted: hsl(var(--muted-foreground));
+  --color-admin-border: hsl(var(--border));
+  --color-admin-primary: hsl(var(--primary));
+  --color-admin-destructive: hsl(var(--destructive));
+  --color-success: var(--status-success);
+  --color-success-foreground: var(--status-success-foreground);
+  --color-warning: var(--status-warning);
+  --color-overlay: var(--overlay);
+  --color-chapter: hsl(var(--chapter-bg));
+}
+:root {
+  --status-success: oklch(0.72 0.15 155);
+  --status-success-foreground: oklch(0.98 0.01 155);
+  --status-warning: oklch(0.78 0.15 80);
+  --overlay: oklch(0 0 0);
+  --ui-font: var(--font-lexend), system-ui, sans-serif;
+  --display-font: var(--font-tenor-sans), sans-serif;
+  --body-font: var(--font-spectral), serif;
+}
+:is([data-theme="classic-light"], [data-theme="rice-paper"], [data-theme="morning-mist"]) {
+  color-scheme: light;
+  --status-success: oklch(0.45 0.12 155);
+  --status-warning: oklch(0.5 0.12 75);
+}
+html:not(:is([data-theme="classic-light"], [data-theme="rice-paper"], [data-theme="morning-mist"])) { color-scheme: dark; }
+body { font-family: var(--ui-font); letter-spacing: 0; }
+.admin-tools-shell { letter-spacing: 0; }

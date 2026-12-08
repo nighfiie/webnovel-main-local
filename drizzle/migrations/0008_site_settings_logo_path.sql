@@ -1,0 +1,1 @@
+ALTER TABLE public.site_settings ADD COLUMN logo_path text CHECK (logo_path IS NULL OR char_length(logo_path) <= 200);
