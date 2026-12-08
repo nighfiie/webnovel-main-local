@@ -1,7 +1,7 @@
 import { ThemePicker } from "@/components/SiteTheme";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, Download, Edit3, ExternalLink, Languages, Plus, RotateCcw, Settings2, Square, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { formatTextLength } from "@/lib/catalog";
-import { cleanChapterText, type ChapterRecord, type NovelRecord } from "@/lib/novels";
+import { cleanChapterText, type NovelRecord } from "@/lib/novels";
 import { parseCsv } from "@/lib/migration-csv";
 import { fetchChapterContent, type ScraperEngine } from "@/lib/scraper.functions";
 import { ContentPlacementSelect } from "@/components/ContentPlacementSelect";
@@ -25,7 +25,8 @@ import { prependJobLog, type JobLogEntry } from "@/lib/job-log";
 import { BulkTranslationDialog, type BulkTranslationOptions } from "@/components/admin/BulkTranslationDialog";
 import { useTranslationCleanup } from "@/hooks/use-translation-cleanup";
 import { cleanTranslationBody, planTranslation } from "@/lib/translation-job";
-import { collectChapterPages } from "@/lib/chapter-navigation";
+import { countUnscannedSummaries, formatCachedLength, loadUnscannedSummaryBatch, summarizeChapter, withChapterSummary, updateChapterSummary } from "@/lib/chapter-summary";
+import { adminChapterPageOptions, chapterPageCount, loadChapterMetadata, ADMIN_CHAPTER_PAGE_SIZE, type AdminChapterRow, type ChapterMetadata } from "@/lib/admin-chapters";
 import { GENRE_PRESETS, type GenrePreset } from "@/lib/translation-prompts";
 import type { AiProvider } from "@/lib/ai-translate.functions";
 import {
@@ -62,6 +63,9 @@ function AdminChaptersPage() {
   const [filter, setFilter] = useState<"all" | "translated" | "untranslated">("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [page, setPage] = useState(0);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editNumber, setEditNumber] = useState("");
+  const [editTitle, setEditTitle] = useState("");
 
   // Add Chapter Modal
   const [addOpen, setAddOpen] = useState(false);
@@ -90,9 +94,16 @@ function AdminChaptersPage() {
   const [stitchPages, setStitchPages] = useState(true);
   const [importLogs, setImportLogs] = useState<JobLogEntry[]>([]);
   const [translateLogs, setTranslateLogs] = useState<JobLogEntry[]>([]);
+  const [summaryRefreshing, setSummaryRefreshing] = useState(false);
+  const [summaryRefreshProgress, setSummaryRefreshProgress] = useState<string | null>(null);
+  const [summaryRefreshLogs, setSummaryRefreshLogs] = useState<JobLogEntry[]>([]);
+  const [hasSummaryResume, setHasSummaryResume] = useState(false);
+  const summaryAbortRef = useRef(false);
+  const summaryLogId = useRef(0);
   const logId = useRef(0);
   const logImport = (message: string, status: JobLogEntry["status"] = "info") => { const entry = { id: ++logId.current, message, status }; setImportLogs(prev => prependJobLog(prev, entry)); };
   const logTranslate = (message: string, status: JobLogEntry["status"] = "info") => { const entry = { id: ++logId.current, message, status }; setTranslateLogs(prev => prependJobLog(prev, entry)); };
+  const logSummaryRefresh = (message: string, status: JobLogEntry["status"] = "info") => { const entry = { id: ++summaryLogId.current, message, status }; setSummaryRefreshLogs(prev => prependJobLog(prev, entry)); };
   const chapterLengths = (fields: { content_original?: string | null; content_translated?: string | null }) => [fields.content_original ? `Original: ${formatTextLength(fields.content_original)}` : "", fields.content_translated ? `Translated: ${formatTextLength(fields.content_translated)}` : ""].filter(Boolean).join(" · ") || "Empty";
   const scrapeChapter = (url: string, crawl = false) => stitchChapterPages(url, async pageUrl => {
     const profile = matchProfile(pageUrl, profileSettings.profiles);
@@ -136,33 +147,37 @@ function AdminChaptersPage() {
     },
   });
 
-  const { data: chapters = [], isLoading } = useQuery({
-    queryKey: ["admin-chapters", novel?.id],
-    enabled: Boolean(novel?.id),
-    queryFn: async () => {
-      return collectChapterPages(async (from, to) => {
-      const { data, error } = await supabase
-        .from("chapters")
-        .select("id, novel_id, number, title, content_translated, content_original, source_url, created_at, updated_at")
-        .eq("novel_id", novel?.id ?? "")
-        .order("number", { ascending: true })
-        .range(from, to);
-      if (error) throw error;
-      return (data ?? []) as ChapterRecord[];
-      }, 100);
-    },
+  useEffect(() => {
+    if (novel?.id) setHasSummaryResume(Boolean(localStorage.getItem(`rn-chapter-summary-refresh:${novel.id}`)));
+  }, [novel?.id]);
+
+  const { data: chapterPage, isLoading } = useQuery({
+    ...adminChapterPageOptions(novel?.id ?? "", page, search, filter),
+  });
+  const chapters = chapterPage?.rows ?? [];
+  const { data: translationChapters = [], isLoading: translationPlanLoading } = useQuery({
+    queryKey: ["admin-translation-metadata", novel?.id, translateOptions.scope, translateOptions.selectedIds],
+    enabled: Boolean(novel?.id && translateOpen && (translateOptions.scope !== "selected" || translateOptions.selectedIds.length)),
+    queryFn: () => loadChapterMetadata(novel!.id, translateOptions.scope === "selected" ? translateOptions.selectedIds : undefined),
   });
 
   const addChapterMutation = useMutation({
     mutationFn: async () => {
       if (!novel) throw new Error("Novel not loaded");
-      const num = Number(newNum || (chapters.length ? Math.max(...chapters.map((c) => Number(c.number))) + 1 : 1));
-      const { error } = await supabase.from("chapters").insert({
+      let num = Number(newNum);
+      if (!newNum) {
+        const { data: latest, error: latestError } = await supabase.from("chapters").select("number").eq("novel_id", novel.id).order("number", { ascending: false }).limit(1).maybeSingle();
+        if (latestError) throw latestError;
+        num = Number(latest?.number ?? 0) + 1;
+      }
+      const original = newOriginal.trim() || null;
+      const row = withChapterSummary({
         novel_id: novel.id,
         number: num,
         title: newTitle.trim() || `Chapter ${num}`,
-        content_original: newOriginal.trim() || null,
-      });
+        content_original: original,
+      }, original, null);
+      const { error } = await supabase.from("chapters").insert(row);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -188,6 +203,69 @@ function AdminChaptersPage() {
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Delete failed"),
   });
+
+  const quickEditMutation = useMutation({
+    mutationFn: async ({ ch, num, title }: { ch: AdminChapterRow; num: number; title: string }) => {
+      if (!novel) throw new Error("Novel not loaded");
+      const { data: existing, error: lookupError } = await supabase.from("chapters").select("id").eq("novel_id", novel.id).eq("number", num).neq("id", ch.id).maybeSingle();
+      if (lookupError) throw lookupError;
+      if (existing) await renumberSubsequentChapters(novel.id, num, ch.id);
+      const { error } = await supabase
+        .from("chapters")
+        .update({ number: num, title, updated_at: new Date().toISOString() })
+        .eq("id", ch.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Chapter updated");
+      setEditingId(null);
+      queryClient.invalidateQueries({ queryKey: ["admin-chapters", novel?.id] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to update chapter"),
+  });
+
+  const startEditing = (ch: AdminChapterRow) => {
+    setEditingId(ch.id);
+    setEditNumber(String(ch.number));
+    setEditTitle(ch.title);
+  };
+
+  const handleQuickCancel = () => {
+    setEditingId(null);
+    setEditNumber("");
+    setEditTitle("");
+  };
+
+  const renumberSubsequentChapters = async (novelId: string, newNumber: number, excludeId: string) => {
+    const { data: conflicting, error } = await supabase
+      .from("chapters")
+      .select("id, number, title")
+      .eq("novel_id", novelId)
+      .gte("number", newNumber)
+      .neq("id", excludeId)
+      .order("number", { ascending: true });
+    if (error) throw error;
+    if (!conflicting?.length) return;
+    const updates = conflicting.map((ch, index) => ({
+      id: ch.id,
+      novel_id: novelId,
+      title: ch.title,
+      number: newNumber + 1 + index,
+    }));
+    const { error: updateError } = await supabase.from("chapters").upsert(updates);
+    if (updateError) throw updateError;
+  };
+
+  const handleQuickSave = async (ch: AdminChapterRow) => {
+    if (!novel) return;
+    const num = Number(editNumber);
+    if (!Number.isFinite(num) || num < 1) {
+      toast.error("Invalid chapter number");
+      return;
+    }
+    const title = editTitle.trim() || `Chapter ${num}`;
+    await quickEditMutation.mutateAsync({ ch, num, title });
+  };
 
   const handleUrlImport = async () => {
     if (!novel) return;
@@ -215,17 +293,15 @@ function AdminChaptersPage() {
         logImport(`Importing Ch. ${currentNum} · ${url}`);
         const scraped = await scrapeChapter(url);
         const fields = placeChapterContent(scraped.content, placement, novel.original_language, novel.translated_language, novel.language_mode);
-        const { error } = await supabase.from("chapters").upsert(
-          {
-            novel_id: novel.id,
-            number: currentNum,
-            title: scraped.title || `Chapter ${currentNum}`,
-            ...fields,
-            source_url: url,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "novel_id,number" },
-        );
+        const row = withChapterSummary({
+          novel_id: novel.id,
+          number: currentNum,
+          title: scraped.title || `Chapter ${currentNum}`,
+          ...fields,
+          source_url: url,
+          updated_at: new Date().toISOString(),
+        }, fields.content_original, fields.content_translated);
+        const { error } = await supabase.from("chapters").upsert(row, { onConflict: "novel_id,number" });
         if (error) throw error;
         logImport(`Ch. ${currentNum}: ${scraped.title} · ${chapterLengths(fields)} · ${scraped.pageCount} page(s)`, "success");
         successCount++;
@@ -296,17 +372,15 @@ function AdminChaptersPage() {
         toast.error(err instanceof Error ? err.message : "Language detection failed");
         break;
       }
-      const { error } = await supabase.from("chapters").upsert(
-        {
-          novel_id: novel.id,
-          number: num,
-          title: scraped.title || `Chapter ${num}`,
-          ...contentFields,
-          source_url: url,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "novel_id,number" },
-      );
+      const row = withChapterSummary({
+        novel_id: novel.id,
+        number: num,
+        title: scraped.title || `Chapter ${num}`,
+        ...contentFields,
+        source_url: url,
+        updated_at: new Date().toISOString(),
+      }, contentFields.content_original, contentFields.content_translated);
+      const { error } = await supabase.from("chapters").upsert(row, { onConflict: "novel_id,number" });
       if (error) {
         logImport(`Ch. ${num}: ${error.message}`, "error");
         toast.error(error.message);
@@ -343,14 +417,18 @@ function AdminChaptersPage() {
       for (let i = 0; i < rows.length; i += batchSize) {
         if (crawlAbortRef.current) break;
         setImportProgress(`Uploading chapters ${i + 1}–${Math.min(i + batchSize, rows.length)} of ${rows.length}...`);
-        const batch = rows.slice(i, i + batchSize).map((r) => ({
-          novel_id: novel.id,
-          number: Number(r["number"] || 0),
-          title: (r["title"] || `Chapter ${r["number"]}`).trim(),
-          content_original: r["content_original"] ? cleanChapterText(r["content_original"]) : null,
-          content_translated: r["content_translated"]?.trim() || null,
-          updated_at: new Date().toISOString(),
-        }));
+        const batch = rows.slice(i, i + batchSize).map((r) => {
+          const contentOriginal = r["content_original"] ? cleanChapterText(r["content_original"]) : null;
+          const contentTranslated = r["content_translated"]?.trim() || null;
+          return withChapterSummary({
+            novel_id: novel.id,
+            number: Number(r["number"] || 0),
+            title: (r["title"] || `Chapter ${r["number"]}`).trim(),
+            content_original: contentOriginal,
+            content_translated: contentTranslated,
+            updated_at: new Date().toISOString(),
+          }, contentOriginal, contentTranslated);
+        });
         const { error } = await supabase.from("chapters").upsert(batch, { onConflict: "novel_id,number" });
         if (error) throw error;
         for (const ch of batch) logImport(`Ch. ${ch.number}: ${ch.title} · ${chapterLengths(ch)}`, "success");
@@ -369,15 +447,67 @@ function AdminChaptersPage() {
     }
   };
 
+  const handleSummaryRefresh = async () => {
+    if (!novel || summaryRefreshing) return;
+    const key = `rn-chapter-summary-refresh:${novel.id}`;
+    let cursor = hasSummaryResume ? localStorage.getItem(key) : null;
+    summaryAbortRef.current = false;
+    setSummaryRefreshing(true);
+    setSummaryRefreshLogs([]);
+    try {
+      const totalMissing = await countUnscannedSummaries(novel.id);
+      let processed = 0;
+      let failed = 0;
+      logSummaryRefresh(`${totalMissing.toLocaleString()} chapters need summaries`);
+      while (!summaryAbortRef.current) {
+        const batch = await loadUnscannedSummaryBatch(novel.id, cursor, 25);
+        if (!batch.length) break;
+        for (const chapter of batch) {
+          if (summaryAbortRef.current) break;
+          try {
+            await updateChapterSummary(chapter.id, summarizeChapter(chapter.content_original, chapter.content_translated));
+            logSummaryRefresh(`Ch. ${chapter.number}: summary saved`, "success");
+            processed++;
+          } catch (err) {
+            failed++;
+            logSummaryRefresh(`Ch. ${chapter.number}: ${err instanceof Error ? err.message : "Summary update failed"}`, "error");
+          }
+          cursor = chapter.id;
+          localStorage.setItem(key, cursor);
+          setHasSummaryResume(true);
+          setSummaryRefreshProgress(`${processed + failed} processed this run · ${failed} failed · ${totalMissing} missing at start`);
+        }
+      }
+      queryClient.invalidateQueries({ queryKey: ["admin-chapters", novel.id] });
+      if (summaryAbortRef.current) {
+        logSummaryRefresh("Stopped. Use Resume to continue from the saved cursor.");
+        setHasSummaryResume(true);
+      } else {
+        localStorage.removeItem(key);
+        setHasSummaryResume(false);
+        const remaining = await countUnscannedSummaries(novel.id);
+        setSummaryRefreshProgress(`Finished · ${processed} refreshed · ${failed} failed · ${remaining} still missing`);
+        logSummaryRefresh(`Finished · ${processed} refreshed · ${failed} failed · ${remaining} still missing`);
+      }
+    } catch (err) {
+      logSummaryRefresh(err instanceof Error ? err.message : "Summary refresh failed", "error");
+      setSummaryRefreshProgress("Refresh paused by an error. Resume to continue.");
+      setHasSummaryResume(true);
+    } finally {
+      setSummaryRefreshing(false);
+    }
+  };
+
   let translationError: string | null = null;
-  let translationPlan: ReturnType<typeof planTranslation<ChapterRecord>> | null = null;
-  try { translationPlan = planTranslation(chapters, translateOptions); }
+  let translationPlan: ReturnType<typeof planTranslation<ChapterMetadata>> | null = null;
+  try { translationPlan = planTranslation(translationChapters, translateOptions); }
   catch (err) { translationError = err instanceof Error ? err.message : "Invalid chapter range"; }
 
   const handleBulkTranslate = async (retryIds?: string[]) => {
     if (bulkTranslating || !novel) return;
-    const plan = retryIds ? planTranslation(chapters, { ...translateOptions, scope: "selected", selectedIds: retryIds }) : translationPlan;
-    if (!plan || !plan.targets.length) return;
+    const metadata = retryIds ? await loadChapterMetadata(novel.id, retryIds) : translationChapters;
+    const plan = planTranslation(metadata, retryIds ? { ...translateOptions, scope: "selected", selectedIds: retryIds } : translateOptions);
+    if (!plan.targets.length) return;
     if (translateOptions.overwrite && !window.confirm(`Replace translations for ${plan.targets.length} chapter(s)?`)) return;
     const targets = plan.targets;
     const controller = new AbortController();
@@ -433,10 +563,10 @@ function AdminChaptersPage() {
           translated = cleanTranslationBody(translated, [ch.title, newTitle], cleanup);
           if (!translated.trim()) throw new Error("Translation is empty after exclusions; existing text was kept");
           await waitForResume();
-          const update = { title: newTitle, content_translated: translated, updated_at: new Date().toISOString() };
+          const update = { title: newTitle, content_translated: translated, ...summarizeChapter(ch.content_original, translated), updated_at: new Date().toISOString() };
           const { error } = await supabase.from("chapters").update(update).eq("novel_id", novel.id).eq("id", ch.id);
           if (error) throw error;
-          queryClient.setQueryData<ChapterRecord[]>(["admin-chapters", novel.id], prev => prev?.map(row => row.id === ch.id ? { ...row, ...update } : row));
+          queryClient.invalidateQueries({ queryKey: ["admin-chapters", novel.id] });
           queryClient.invalidateQueries({ queryKey: ["admin-chapter", ch.id] });
           logTranslate(`Ch. ${ch.number}: ${newTitle} · Original: ${formatTextLength(originalText)} · Translated: ${formatTextLength(translated)}`, "success");
           done++;
@@ -463,21 +593,15 @@ function AdminChaptersPage() {
     }
   };
 
-  const filtered = chapters.filter((c) => {
-    if (filter === "translated" && !c.content_translated) return false;
-    if (filter === "untranslated" && c.content_translated) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return c.title.toLowerCase().includes(q) || String(c.number).includes(q);
-    }
-    return true;
-  });
-
-  const PAGE_SIZE = 100;
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const PAGE_SIZE = ADMIN_CHAPTER_PAGE_SIZE;
+  const total = chapterPage?.total ?? 0;
+  const pageCount = chapterPageCount(total);
   const safePage = Math.min(page, pageCount - 1);
-  const visible = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+  const visible = chapters;
   const allSelected = visible.length > 0 && visible.every((c) => selectedIds.includes(c.id));
+  useEffect(() => {
+    if (page > pageCount - 1) setPage(pageCount - 1);
+  }, [page, pageCount]);
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -495,7 +619,10 @@ function AdminChaptersPage() {
             <Button size="sm" variant="outline" onClick={() => setLlmOpen(true)} className="border-border gap-1.5 text-xs">
               <Settings2 className="h-3.5 w-3.5" /> Translation Settings
             </Button>
-            <Button size="sm" variant="outline" disabled={bulkTranslating || isLoading || !chapters.length} onClick={() => openTranslation()} className="gap-1.5 text-xs"><Languages className="h-3.5 w-3.5" />Bulk Translate</Button>
+            <Button size="sm" variant="outline" disabled={bulkTranslating || isLoading || !novel} onClick={() => openTranslation()} className="gap-1.5 text-xs"><Languages className="h-3.5 w-3.5" />Bulk Translate</Button>
+            <Button size="sm" variant="outline" disabled={!novel || importing} onClick={() => summaryRefreshing ? (summaryAbortRef.current = true) : void handleSummaryRefresh()} className="border-border gap-1.5 text-xs">
+              {summaryRefreshing ? <Square className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}{summaryRefreshing ? "Stop refresh" : hasSummaryResume ? "Resume chapter info" : "Refresh chapter info"}
+            </Button>
             <Button size="sm" variant="outline" onClick={() => setImportOpen(true)} className="border-border gap-1.5 text-xs">
               <Download className="h-3.5 w-3.5" /> Import Chapters
             </Button>
@@ -520,7 +647,7 @@ function AdminChaptersPage() {
                 <button
                   key={f}
                   type="button"
-                  onClick={() => setFilter(f)}
+                  onClick={() => { setFilter(f); setPage(0); }}
                   className={`rounded-md px-2.5 py-1 capitalize ${
                     filter === f ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
@@ -532,15 +659,12 @@ function AdminChaptersPage() {
           </div>
 
           <div className="text-xs text-muted-foreground">
-            Showing {visible.length ? safePage * PAGE_SIZE + 1 : 0}–{safePage * PAGE_SIZE + visible.length} of {filtered.length} ({chapters.length} total)
+            Showing {visible.length ? safePage * PAGE_SIZE + 1 : 0}–{safePage * PAGE_SIZE + visible.length} of {total} matching chapters
             {pageCount > 1 && (
               <span className="ml-3 inline-flex items-center gap-1">
                 <button type="button" disabled={safePage === 0} onClick={() => setPage(safePage - 1)} className="rounded border border-border px-2 py-0.5 disabled:opacity-40">Prev</button>
-                <select aria-label="Chapter range" value={safePage} onChange={(e) => setPage(Number(e.target.value))} className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground">
-                  {Array.from({ length: pageCount }, (_, i) => {
-                    const a = filtered[i * PAGE_SIZE]?.number; const b = filtered[Math.min(filtered.length, (i + 1) * PAGE_SIZE) - 1]?.number;
-                    return <option key={i} value={i}>Ch. {a}–{b}</option>;
-                  })}
+                <select aria-label="Chapter page" value={safePage} onChange={(e) => setPage(Number(e.target.value))} className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground">
+                  {Array.from({ length: pageCount }, (_, i) => <option key={i} value={i}>Page {i + 1}</option>)}
                 </select>
                 <button type="button" disabled={safePage >= pageCount - 1} onClick={() => setPage(safePage + 1)} className="rounded border border-border px-2 py-0.5 disabled:opacity-40">Next</button>
               </span>
@@ -612,69 +736,132 @@ function AdminChaptersPage() {
             <tbody className="divide-y divide-border/80">
               {isLoading ? (
                 <tr><td colSpan={6} className="p-6 text-center text-muted-foreground">Loading chapters...</td></tr>
-              ) : filtered.length === 0 ? (
+              ) : visible.length === 0 ? (
                 <tr><td colSpan={6} className="p-6 text-center text-muted-foreground">No chapters found.</td></tr>
               ) : (
-                visible.map((ch) => (
-                  <tr key={ch.id} className="hover:bg-background/40">
-                    <td className="p-3">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.includes(ch.id)}
-                        onChange={(e) =>
-                          setSelectedIds((prev) =>
-                            e.target.checked ? [...prev, ch.id] : prev.filter((id) => id !== ch.id),
-                          )
-                        }
-                      />
-                    </td>
-                    <td className="p-3 tabular-nums text-foreground">{ch.number}</td>
-                    <td className="p-3 font-medium text-foreground">{ch.title}</td>
-                    <td className="p-3">
-                      {ch.content_translated ? (
-                        <span className="rounded-full bg-success/15 px-2 py-0.5 text-xs text-success">Translated</span>
+                visible.map((ch) => {
+                  const isEditing = editingId === ch.id;
+                  return (
+                    <tr key={ch.id} className="hover:bg-background/40">
+                      <td className="p-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(ch.id)}
+                          onChange={(e) =>
+                            setSelectedIds((prev) =>
+                              e.target.checked ? [...prev, ch.id] : prev.filter((id) => id !== ch.id),
+                            )
+                          }
+                        />
+                      </td>
+                      {isEditing ? (
+                        <td className="p-3">
+                          <Input
+                            type="number"
+                            step="any"
+                            value={editNumber}
+                            onChange={(e) => setEditNumber(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleQuickSave(ch);
+                              if (e.key === "Escape") handleQuickCancel();
+                            }}
+                            autoFocus
+                            className="mt-1 bg-background border-border text-sm w-full"
+                          />
+                        </td>
                       ) : (
-                        <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">Original only</span>
+                        <td
+                          className="p-3 tabular-nums text-foreground cursor-pointer hover:text-primary"
+                          onClick={() => startEditing(ch)}
+                        >
+                          {ch.number}
+                        </td>
                       )}
-                    </td>
-                    <td className="p-3 text-xs tabular-nums text-muted-foreground">
-                      {ch.content_original && <div>Orig: {formatTextLength(ch.content_original)}</div>}
-                      {ch.content_translated && <div>Trans: {formatTextLength(ch.content_translated)}</div>}
-                      {!ch.content_original && !ch.content_translated && <span className="text-destructive">Empty</span>}
-                    </td>
-                    <td className="p-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Link
-                          to="/admin/novels/$slug/chapters/$chapterId"
-                          params={{ slug, chapterId: ch.id }}
-                          className="inline-flex items-center gap-1 rounded-md bg-primary/20 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/30"
+                      {isEditing ? (
+                        <td className="p-3">
+                          <Input
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleQuickSave(ch);
+                              if (e.key === "Escape") handleQuickCancel();
+                            }}
+                            autoFocus
+                            className="mt-1 bg-background border-border text-sm w-full"
+                          />
+                        </td>
+                      ) : (
+                        <td
+                          className="p-3 font-medium text-foreground cursor-pointer hover:text-primary"
+                          onClick={() => startEditing(ch)}
                         >
-                          <Edit3 className="h-3.5 w-3.5" /> Edit / Fetch / Translate
-                        </Link>
-                        <Link
-                          to="/novel/$slug/chapter/$number"
-                          params={{ slug, number: String(ch.number) }}
-                          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                          title="Read chapter"
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (window.confirm(`Delete Chapter ${ch.number}?`)) {
-                              deleteMutation.mutate([ch.id]);
-                            }
-                          }}
-                          className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          title="Delete chapter"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {ch.title}
+                        </td>
+                      )}
+                      <td className="p-3 text-xs">
+                        {ch.summary_updated_at ? <div className="space-y-1"><div>Original: {ch.content_original_present ? "Available" : "Empty"}</div><div>Translated: {ch.content_translated_present ? "Available" : "Empty"}</div></div> : <span className="text-muted-foreground">Not scanned</span>}
+                      </td>
+                      <td className="p-3 text-xs tabular-nums text-muted-foreground">
+                        <div>Orig: {formatCachedLength(ch.content_original_length, ch.content_original_length_unit, Boolean(ch.summary_updated_at))}</div>
+                        <div>Trans: {formatCachedLength(ch.content_translated_length, ch.content_translated_length_unit, Boolean(ch.summary_updated_at))}</div>
+                      </td>
+                      <td className="p-3 text-right">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => handleQuickSave(ch)}
+                              disabled={quickEditMutation.isPending}
+                              className="bg-primary hover:bg-primary/90 text-primary-foreground gap-1.5"
+                            >
+                              {quickEditMutation.isPending ? "Saving..." : "Save"}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={handleQuickCancel}
+                              className="border-border gap-1.5"
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Link
+                              to="/admin/novels/$slug/chapters/$chapterId"
+                              params={{ slug, chapterId: ch.id }}
+                              className="inline-flex items-center gap-1 rounded-md bg-primary/20 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/30"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" /> Edit / Fetch / Translate
+                            </Link>
+                            <Link
+                              to="/novel/$slug/chapter/$number"
+                              params={{ slug, number: String(ch.number) }}
+                              className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              title="Read chapter"
+                            >
+                              <ExternalLink className="h-4 w-4" />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Delete Chapter ${ch.number}?`)) {
+                                  deleteMutation.mutate([ch.id]);
+                                }
+                              }}
+                              className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                              title="Delete chapter"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -682,6 +869,7 @@ function AdminChaptersPage() {
       </main>
 
       <div className="admin-tools-shell fixed bottom-3 right-3 z-40 flex max-h-[70vh] w-[calc(100%-1.5rem)] max-w-sm flex-col gap-2 overflow-y-auto">
+        {(summaryRefreshing || summaryRefreshLogs.length > 0) && <JobActivity title="Chapter info refresh" active={summaryRefreshing} progress={summaryRefreshProgress} entries={summaryRefreshLogs} onStop={() => { summaryAbortRef.current = true; }} onDismiss={() => setSummaryRefreshLogs([])} />}
         {!importOpen && (importing || importLogs.length > 0) && <JobActivity title="Chapter import" active={importing} progress={importProgress} entries={importLogs} onStop={() => { crawlAbortRef.current = true; }} onDismiss={() => setImportLogs([])} />}
         {(bulkTranslating || translateLogs.length > 0) && <>
           <JobActivity title="Bulk translation" active={bulkTranslating} progress={translationPaused ? `Paused · ${translateProgress ?? ""}` : translateProgress} entries={translateLogs} onStop={() => abortRef.current?.abort()} onDismiss={() => { setTranslateLogs([]); setFailedIds([]); }} paused={translationPaused} onPause={toggleTranslationPause} />
@@ -690,7 +878,7 @@ function AdminChaptersPage() {
       </div>
 
       <BulkTranslationDialog open={translateOpen} onOpenChange={setTranslateOpen} options={translateOptions} onOptionsChange={setTranslateOptions} engine={translateEngine} onEngineChange={setTranslateEngine} cleanup={cleanup} onCleanupChange={setCleanup}
-        matched={translationPlan?.matched.length ?? 0} targets={translationPlan?.targets.length ?? 0} skipped={translationPlan?.skippedTranslated ?? 0} empty={translationPlan?.empty.length ?? 0} error={translationError} loading={isLoading || bulkTranslating}
+        matched={translationPlan?.matched.length ?? 0} targets={translationPlan?.targets.length ?? 0} skipped={translationPlan?.skippedTranslated ?? 0} empty={translationPlan?.empty.length ?? 0} error={translationError} loading={isLoading || translationPlanLoading || bulkTranslating}
         onStart={() => void handleBulkTranslate()} onSettings={() => { setTranslateOpen(false); setLlmOpen(true); }} />
 
       {/* Add Chapter Modal */}
